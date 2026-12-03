@@ -1,59 +1,80 @@
-"""Detector Seguro de Datos y Sentimiento con IA (Lambda + IAM + Comprehend).
+"""Detector Seguro con IA Generativa (Lambda + IAM + Amazon Bedrock Nova Micro).
 
 Plantilla práctica para estudiantes de Inteligencia Artificial y Ciberseguridad.
-No requiere librerías externas (boto3 ya viene incluido en AWS Lambda Python 3.12).
+Enmascara datos sensibles (DLP) ANTES de enviar el texto a Amazon Bedrock,
+clasifica el sentimiento con IA Generativa y audita en CloudWatch sin fugas de PII.
 """
 
 import json
+import re
 import boto3
 
-comprehend = boto3.client("comprehend")
+bedrock = boto3.client("bedrock-runtime")
+MODEL_ID = "us.amazon.nova-micro-v1:0"
+
+PATRONES_PII = [
+    ("TARJETA", re.compile(r"\b(?:\d[ -]*?){13,16}\b")),
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("TELEFONO", re.compile(r"(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,3}\)?[\s-]?)?\d{4}[\s-]?\d{4}\b")),
+]
 
 
-def enmascarar_pii(texto: str, entidades: list[dict]) -> str:
-    """Reemplaza cada dato personal detectado de derecha a izquierda sin solapar índices."""
+def enmascarar_pii(texto: str) -> tuple[str, list[str]]:
+    """Oculta datos personales con etiquetas seguras antes de consultar al modelo de IA."""
     protegido = texto
-    ultimo_inicio = len(protegido) + 1
+    tipos_detectados: list[str] = []
 
-    for ent in sorted(entidades, key=lambda e: e["BeginOffset"], reverse=True):
-        inicio, fin = ent["BeginOffset"], ent["EndOffset"]
-        tipo = ent.get("Type", "PII")
-        if 0 <= inicio < fin <= len(protegido) and fin <= ultimo_inicio:
-            protegido = f"{protegido[:inicio]}[DATO_PROTEGIDO:{tipo}]{protegido[fin:]}"
-            ultimo_inicio = inicio
+    for tipo, patron in PATRONES_PII:
+        if patron.search(protegido):
+            tipos_detectados.append(tipo)
+            protegido = patron.sub(f"[DATO_PROTEGIDO:{tipo}]", protegido)
 
-    return protegido
+    return protegido, tipos_detectados
+
+
+def analizar_con_bedrock(texto_seguro: str) -> dict:
+    """Consulta Amazon Bedrock (Nova Micro) usando únicamente texto ya sanitizado."""
+    prompt = (
+        "Analiza el siguiente mensaje de soporte en español. "
+        "Responde SOLO un JSON válido sin markdown con las claves: "
+        '"sentimiento" (POSITIVO, NEGATIVO o NEUTRAL) y "resumen" (máximo 12 palabras).\n'
+        f"Mensaje: {texto_seguro}"
+    )
+    resp = bedrock.converse(
+        modelId=MODEL_ID,
+        messages=[{"role": "user", "content": [{"text": prompt}]}],
+        inferenceConfig={"maxTokens": 120, "temperature": 0.0},
+    )
+    salida = resp["output"]["message"]["content"][0]["text"].strip()
+    try:
+        return json.loads(salida)
+    except json.JSONDecodeError:
+        return {"sentimiento": "ANALIZADO", "resumen": salida[:120]}
 
 
 def lambda_handler(event: dict, context) -> dict:
-    """Analiza sentimiento y datos sensibles (PII) en español y oculta valores en logs."""
+    """Flujo completo: DLP -> Amazon Bedrock -> Auditoría segura en CloudWatch Logs."""
     texto = event.get("texto", "").strip()
     if not texto:
         return {"error": "Envía un JSON con la clave 'texto' no vacía."}
 
-    texto_sentimiento = texto.encode("utf-8")[:4500].decode("utf-8", errors="ignore")
+    texto_protegido, tipos_detectados = enmascarar_pii(texto)
+    nivel_riesgo = "ALTO" if tipos_detectados else "BAJO"
+    ia = analizar_con_bedrock(texto_protegido)
 
-    sentimiento = comprehend.detect_sentiment(Text=texto_sentimiento, LanguageCode="es")
-    pii = comprehend.detect_pii_entities(Text=texto, LanguageCode="es")
-
-    entidades = pii.get("Entities", [])
-    tipos_detectados = sorted({e.get("Type", "PII") for e in entidades})
-    nivel_riesgo = "ALTO" if entidades else "BAJO"
-    texto_protegido = enmascarar_pii(texto, entidades)
-
-    # Auditoría segura en CloudWatch Logs: nunca imprime texto original ni datos personales
+    # Auditoría segura en CloudWatch Logs: nunca imprime texto original ni PII
     print(json.dumps({
         "evento": "ANALISIS_COMPLETADO",
+        "modelo": MODEL_ID,
         "nivel_riesgo": nivel_riesgo,
-        "sentimiento": sentimiento["Sentiment"],
-        "total_datos_sensibles": len(entidades),
-        "tipos_detectados": tipos_detectados,
+        "sentimiento": ia.get("sentimiento", "DESCONOCIDO"),
+        "tipos_pii_bloqueados": tipos_detectados,
     }, ensure_ascii=False))
 
     return {
-        "sentimiento": sentimiento["Sentiment"],
         "nivel_riesgo": nivel_riesgo,
-        "total_datos_sensibles": len(entidades),
-        "tipos_detectados": tipos_detectados,
+        "tipos_pii_bloqueados": tipos_detectados,
+        "sentimiento_ia": ia.get("sentimiento", "DESCONOCIDO"),
+        "resumen_ia": ia.get("resumen", ""),
         "texto_protegido": texto_protegido,
     }
