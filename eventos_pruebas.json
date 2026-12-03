@@ -1,8 +1,8 @@
 {
   "evento_1_con_datos_sensibles": {
-    "texto": "Hola soporte, estoy muy molesto porque mi pago falló. Soy Carlos Mendoza, mi correo es carlos.mendoza.demo@example.com, mi teléfono es +52 33 1234 5678 y mi tarjeta de prueba es 4111-1111-1111-1234."
+    "texto": "Hola soporte, estoy muy molesto porque mi pago falló. Mi correo es carlos.mendoza.demo@example.com, mi teléfono es +52 33 1234 5678 y mi tarjeta de prueba es 4111-1111-1111-1234."
   },
   "evento_2_texto_limpio": {
-    "texto": "Excelente taller de AWS en UNIVA. Aprendimos a combinar Inteligencia Artificial y Ciberseguridad usando servicios serverless en la capa gratuita."
+    "texto": "Excelente taller de AWS en UNIVA. Aprendimos a combinar Inteligencia Artificial Generativa y Ciberseguridad usando servicios serverless."
   }
 }
